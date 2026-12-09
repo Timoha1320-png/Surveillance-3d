@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <title>Voxel Sandbox</title>
+  <style>
+    * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #78a7ff;
+      touch-action: none; overscroll-behavior: none;
+      font-family: -apple-system, BlinkMacSystemFont, monospace;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #crosshair {
+      position: fixed; left: 50%; top: 50%;
+      width: 18px; height: 18px; transform: translate(-50%, -50%);
+      pointer-events: none; z-index: 5;
+    }
+    #crosshair::before, #crosshair::after {
+      content: ""; position: absolute; background: rgba(255,255,255,.9);
+      box-shadow: 0 0 2px #000;
+    }
+    #crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; }
+    #crosshair::after { left: 0; top: 8px; width: 18px; height: 2px; }
+    #hud {
+      position: fixed; top: max(10px, env(safe-area-inset-top)); left: 10px;
+      padding: 6px 9px; background: rgba(0,0,0,.45); color: #fff;
+      font-size: 12px; border: 2px solid rgba(255,255,255,.2);
+      pointer-events: none; z-index: 6;
+    }
+    #topBtns {
+      position: fixed; top: max(10px, env(safe-area-inset-top)); right: 10px;
+      z-index: 8;
+    }
+    .btn {
+      border: 2px solid #222; background: rgba(40,40,40,.82); color: #fff;
+      font: 700 13px/1 monospace; padding: 11px 12px; border-radius: 6px;
+      touch-action: none;
+    }
+    .btn.on { background: #2e7d32; border-color: #a5d6a7; }
+    #stickBase {
+      position: fixed; left: 18px; bottom: max(84px, calc(env(safe-area-inset-bottom) + 74px));
+      width: 118px; height: 118px; border-radius: 50%;
+      background: rgba(0,0,0,.28); border: 2px solid rgba(255,255,255,.32);
+      z-index: 7; touch-action: none;
+    }
+    #stickKnob {
+      position: absolute; left: 50%; top: 50%;
+      width: 46px; height: 46px; margin: -23px 0 0 -23px;
+      border-radius: 50%; background: rgba(255,255,255,.65);
+      pointer-events: none;
+    }
+    #actions {
+      position: fixed; right: 14px; bottom: max(84px, calc(env(safe-area-inset-bottom) + 74px));
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; z-index: 7;
+    }
+    #actions .btn { min-width: 78px; min-height: 52px; }
+    #jumpBtn { grid-column: span 2; }
+    #hotbar {
+      position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom));
+      transform: translateX(-50%); display: flex; gap: 5px;
+      padding: 5px; background: rgba(20,20,20,.78); border: 2px solid #555;
+      z-index: 8;
+    }
+    .slot {
+      width: 56px; height: 52px; border: 2px solid #666; background: rgba(60,60,60,.7);
+      color: #fff; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 4px; font-size: 10px; padding: 2px;
+    }
+    .slot.active { border-color: #fff; background: rgba(110,110,110,.9); transform: translateY(-2px); }
+    .swatch { width: 20px; height: 20px; border: 1px solid #111; }
+    #cheatPanel {
+      position: fixed; top: max(54px, calc(env(safe-area-inset-top) + 44px)); right: 10px;
+      width: 190px; padding: 8px; background: rgba(18,18,18,.9);
+      border: 2px solid #666; display: none; flex-direction: column; gap: 6px;
+      z-index: 9;
+    }
+    #cheatPanel.open { display: flex; }
+  </style>
+</head>
+<body>
+  <div id="crosshair"></div>
+  <div id="hud">XYZ: 0, 0, 0</div>
+  <div id="topBtns"><button class="btn" id="cheatToggle">Чит</button></div>
+  <div id="cheatPanel">
+    <button class="btn" id="flyBtn">Полёт: выкл</button>
+    <button class="btn" id="speedBtn">Скорость: x1</button>
+    <button class="btn" id="tpBtn">Спавн</button>
+  </div>
+  <div id="stickBase"><div id="stickKnob"></div></div>
+  <div id="actions">
+    <button class="btn" id="breakBtn">Ломать</button>
+    <button class="btn" id="placeBtn">Ставить</button>
+    <button class="btn" id="jumpBtn">Прыжок</button>
+  </div>
+  <div id="hotbar"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js
+"></script>
+  <script>
+    const BLOCKS = {
+      1: { name: 'Трава', color: '#5c9c3d', side: '#6d543a', bottom: '#7b5638' },
+      2: { name: 'Земля', color: '#7b5638' },
+      3: { name: 'Камень', color: '#7f8387' },
+      4: { name: 'Бревно', color: '#6b4c2e', top: '#a88352' },
+      5: { name: 'Листва', color: '#3b7a2c' },
+      6: { name: 'Доски', color: '#b48a4f' },
+      7: { name: 'Факел', color: '#ffbe3b' }
+    };
+    const HOTBAR = Array.of(1, 2, 3, 6, 7);
+
+    const HALF = 18;
+    const MAX_H = 14;
+    const blocks = new Map();
+    const keyOf = (x, y, z) => x + ',' + y + ',' + z;
+    const getBlock = (x, y, z) => blocks.get(keyOf(x, y, z)) || 0;
+
+    function heightAt(x, z) {
+      const n = Math.sin(x * 0.21) * 1.7 + Math.cos(z * 0.23) * 1.7 + Math.sin((x + z) * 0.12) * 1.2;
+      return Math.max(2, Math.min(8, Math.round(4 + n)));
+    }
+
+    function generateWorld() {
+      for (let x = -HALF; x <= HALF; x++) {
+        for (let z = -HALF; z <= HALF; z++) {
+          const h = heightAt(x, z);
+          for (let y = 0; y <= h; y++) {
+            const id = y === h ? 1 : (y >= h - 2 ? 2 : 3);
+            blocks.set(keyOf(x, y, z), id);
+          }
+        }
+      }
+      const spots = Array.of(
+        { x: -9, z: -8 }, { x: -11, z: 5 }, { x: -4, z: 11 }, { x: 6, z: -10 },
+        { x: 11, z: -3 }, { x: 9, z: 9 }, { x: -2, z: -13 }, { x: 13, z: 6 }
+      );
+      for (const s of spots) {
+        const base = heightAt(s.x, s.z);
+        for (let i = 1; i <= 4; i++) blocks.set(keyOf(s.x, base + i, s.z), 4);
+        for (let dx = -2; dx <= 2; dx++) {
+          for (let dz = -2; dz <= 2; dz++) {
+            for (let dy = 3; dy <= 5; dy++) {
+              if (Math.abs(dx) + Math.abs(dz) + Math.max(0, dy - 4) > 3) continue;
+              const k = keyOf(s.x + dx, base + dy, s.z + dz);
+              if (!blocks.has(k)) blocks.set(k, 5);
+            }
+          }
+        }
+      }
+    }
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#78a7ff');
+    scene.fog = new THREE.Fog('#78a7ff', 24, 58);
+
+    const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 100);
+    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+    renderer.setSize(innerWidth, innerHeight);
+    document.body.prepend(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight('#dff0ff', '#5b4b38', 0.95));
+    const sun = new THREE.DirectionalLight('#fff6df', 0.85);
+    sun.position.set(18, 34, 14);
+    scene.add(sun);
+
+    function pixelTex(hex, mode) {
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext('2d');
+      const base = new THREE.Color(hex);
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          let shift = (((x * 37 + y * 17) ^ (x * y)) & 7) / 7 - 0.5;
+          let col = base.clone();
+          if (mode === 'grassSide') {
+            col = new THREE.Color(y < 4 + ((x * 7) % 3) ? '#5c9c3d' : '#7b5638');
+          } else if (mode === 'planks' && y % 4 === 0) {
+            shift -= 0.45;
+          }
+          col.offsetHSL(0, 0, shift * 0.12);
+          ctx.fillStyle = '#' + col.getHexString();
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      return tex;
+    }
+
+    function makeMaterial(id) {
+      const b = BLOCKS[id];
+      if (id === 1) {
+        const top = new THREE.MeshLambertMaterial({ map: pixelTex(b.color, 'noise') });
+        const side = new THREE.MeshLambertMaterial({ map: pixelTex(b.side, 'grassSide') });
+        const bot = new THREE.MeshLambertMaterial({ map: pixelTex(b.bottom, 'noise') });
+        return Array.of(side, side, top, bot, side, side);
+      }
+      if (id === 4) {
+        const top = new THREE.MeshLambertMaterial({ map: pixelTex(b.top, 'noise') });
+        const side = new THREE.MeshLambertMaterial({ map: pixelTex(b.color, 'noise') });
+        return Array.of(side, side, top, top, side, side);
+      }
+      if (id === 7) return new THREE.MeshBasicMaterial({ map: pixelTex(b.color, 'noise') });
+      return new THREE.MeshLambertMaterial({ map: pixelTex(b.color, id === 6 ? 'planks' : 'noise') });
+    }
+
+    const materials = {};
+    for (const id of Object.keys(BLOCKS)) materials[id] = makeMaterial(Number(id));
+    const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+    const torchGeo = new THREE.BoxGeometry(0.24, 0.72, 0.24);
+
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+    const meshes = new Map();
+
+    function syncMesh(x, y, z, id) {
+      const k = keyOf(x, y, z);
+      const old = meshes.get(k);
+      if (old) {
+        worldGroup.remove(old);
+        meshes.delete(k);
+      }
+      if (!id) return;
+      const m = new THREE.Mesh(id === 7 ? torchGeo : cubeGeo, materials[id]);
+      m.position.set(x + 0.5, id === 7 ? y + 0.36 : y + 0.5, z + 0.5);
+      worldGroup.add(m);
+      meshes.set(k, m);
+    }
+
+    function setBlock(x, y, z, id) {
+      if (Math.abs(x) > HALF || Math.abs(z) > HALF || y < 0 || y > MAX_H) return;
+      const k = keyOf(x, y, z);
+      if (id) blocks.set(k, id);
+      else blocks.delete(k);
+      syncMesh(x, y, z, id);
+    }
+
+    generateWorld();
+    blocks.forEach((id, k) => {
+      const parts = k.split(',');
+      syncMesh(Number(parts.at(0)), Number(parts.at(1)), Number(parts.at(2)), id);
+    });
+
+    const outline = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1.01, 1.01, 1.01)),
+      new THREE.LineBasicMaterial({ color: 0x111111 })
+    );
+    outline.visible = false;
+Use code with caution.
+scene.add(outline);
+const player = {
+x: 0.5, y: heightAt(0, 0) + 1.05, z: 0.5,
+vy: 0, yaw: 0, pitch: -0.1,
+onGround: false, fly: false, speedMul: 1, activeIdx: 0
+};
+const EYE = 1.62;
+const RAD = 0.28;
+const HEIGHT = 1.78;
+function collides(x, y, z) {
+for (let bx = Math.floor(x - RAD); bx <= Math.floor(x + RAD); bx++) {
+for (let by = Math.floor(y); by <= Math.floor(y + HEIGHT); by++) {
+for (let bz = Math.floor(z - RAD); bz <= Math.floor(z + RAD); bz++) {
+const id = getBlock(bx, by, bz);
+if (id && id !== 7) return true;
+}
+}
+}
+return false;
+}
+function raycastBlock(maxDist = 5.5) {
+const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ'));
+const ox = player.x;
+const oy = player.y + EYE;
+const oz = player.z;
+let prev = null;
+for (let t = 0.2; t <= maxDist; t += 0.06) {
+const bx = Math.floor(ox + dir.x * t);
+const by = Math.floor(oy + dir.y * t);
+const bz = Math.floor(oz + dir.z * t);
+if (getBlock(bx, by, bz)) return { hit: { x: bx, y: by, z: bz }, prev };
+if (!prev || prev.x !== bx || prev.y !== by || prev.z !== bz) prev = { x: bx, y: by, z: bz };
+}
+return null;
+}
+function intersectsPlayer(bx, by, bz) {
+return !(
+bx + 1 <= player.x - RAD || bx >= player.x + RAD ||
+by + 1 <= player.y || by >= player.y + HEIGHT ||
+bz + 1 <= player.z - RAD || bz >= player.z + RAD
+);
+}
+function breakBlock() {
+const res = raycastBlock();
+if (!res || res.hit.y === 0) return;
+setBlock(res.hit.x, res.hit.y, res.hit.z, 0);
+}
+function placeBlock() {
+const res = raycastBlock();
+if (!res || !res.prev) return;
+const p = res.prev;
+const id = HOTBAR.at(player.activeIdx);
+if (id !== 7 && intersectsPlayer(p.x, p.y, p.z)) return;
+setBlock(p.x, p.y, p.z, id);
+}
+const hotbarEl = document.getElementById('hotbar');
+function renderHotbar() {
+hotbarEl.innerHTML = '';
+HOTBAR.forEach((id, i) => {
+const div = document.createElement('div');
+div.className = 'slot' + (i === player.activeIdx ? ' active' : '');
+const sw = document.createElement('div');
+sw.className = 'swatch';
+sw.style.background = BLOCKS[id].color;
+const lbl = document.createElement('div');
+lbl.textContent = BLOCKS[id].name;
+div.append(sw, lbl);
+div.addEventListener('pointerdown', (e) => {
+e.stopPropagation();
+player.activeIdx = i;
+renderHotbar();
+});
+hotbarEl.appendChild(div);
+});
+}
+renderHotbar();
+const stick = { id: null, dx: 0, dy: 0 };
+const look = { id: null, x: 0, y: 0 };
+const stickBase = document.getElementById('stickBase');
+const stickKnob = document.getElementById('stickKnob');
+function updateStick(cx, cy) {
+const r = stickBase.getBoundingClientRect();
+const maxR = 40;
+let dx = cx - (r.left + r.width / 2);
+let dy = cy - (r.top + r.height / 2);
+const len = Math.hypot(dx, dy);
+if (len > maxR) {
+dx = dx / len * maxR;
+dy = dy / len * maxR;
+}
+stick.dx = dx / maxR;
+stick.dy = dy / maxR;
+stickKnob.style.transform = 'translate(' + dx + 'px, ' + dy + 'px)';
+}
+stickBase.addEventListener('pointerdown', (e) => {
+e.stopPropagation();
+stick.id = e.pointerId;
+updateStick(e.clientX, e.clientY);
+});
+renderer.domElement.addEventListener('pointerdown', (e) => {
+if (e.clientX > innerWidth * 0.35 && look.id === null) {
+look.id = e.pointerId;
+look.x = e.clientX;
+look.y = e.clientY;
+}
+});
+window.addEventListener('pointermove', (e) => {
+if (e.pointerId === stick.id) updateStick(e.clientX, e.clientY);
+if (e.pointerId === look.id) {
+player.yaw -= (e.clientX - look.x) * 0.0052;
+player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch - (e.clientY - look.y) * 0.0052));
+look.x = e.clientX;
+look.y = e.clientY;
+}
+});
+function clearPointer(e) {
+if (e.pointerId === stick.id) {
+stick.id = null;
+stick.dx = 0;
+stick.dy = 0;
+stickKnob.style.transform = 'translate(0px, 0px)';
+}
+if (e.pointerId === look.id) look.id = null;
+}
+window.addEventListener('pointerup', clearPointer);
+window.addEventListener('pointercancel', clearPointer);
+let jumpHeld = false;
+const bindBtn = (id, fn) => document.getElementById(id).addEventListener('pointerdown', (e) => {
+e.stopPropagation();
+fn();
+});
+bindBtn('breakBtn', breakBlock);
+bindBtn('placeBtn', placeBlock);
+const jumpBtn = document.getElementById('jumpBtn');
+jumpBtn.addEventListener('pointerdown', (e) => {
+e.stopPropagation();
+jumpHeld = true;
+if (!player.fly && player.onGround) {
+player.vy = 7.4;
+player.onGround = false;
+}
+});
+jumpBtn.addEventListener('pointerup', () => { jumpHeld = false; });
+jumpBtn.addEventListener('pointercancel', () => { jumpHeld = false; });
+const cheatPanel = document.getElementById('cheatPanel');
+const flyBtn = document.getElementById('flyBtn');
+const speedBtn = document.getElementById('speedBtn');
+bindBtn('cheatToggle', () => cheatPanel.classList.toggle('open'));
+bindBtn('flyBtn', () => {
+player.fly = !player.fly;
+player.vy = 0;
+flyBtn.textContent = 'Полёт: ' + (player.fly ? 'вкл' : 'выкл');
+flyBtn.classList.toggle('on', player.fly);
+});
+bindBtn('speedBtn', () => {
+player.speedMul = player.speedMul === 1 ? 2 : 1;
+speedBtn.textContent = 'Скорость: x' + player.speedMul;
+speedBtn.classList.toggle('on', player.speedMul > 1);
+});
+bindBtn('tpBtn', () => {
+player.x = 0.5;
+player.z = 0.5;
+player.y = heightAt(0, 0) + 1.1;
+player.vy = 0;
+});
+const keys = new Set();
+window.addEventListener('keydown', (e) => {
+keys.add(e.code);
+if (e.code >= 'Digit1' && e.code <= 'Digit5') {
+player.activeIdx = Number(e.code.slice(5)) - 1;
+renderHotbar();
+}
+if (e.code === 'Space' && !player.fly && player.onGround) {
+player.vy = 7.4;
+player.onGround = false;
+}
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('resize', () => {
+camera.aspect = innerWidth / innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth, innerHeight);
+});
+const hud = document.getElementById('hud');
+let prevTime = performance.now();
+function step(now) {
+const dt = Math.min(0.05, (now - prevTime) / 1000);
+prevTime = now;
+let ix = stick.dx;
+let iz = stick.dy;
+if (keys.has('KeyA')) ix -= 1;
+if (keys.has('KeyD')) ix += 1;
+if (keys.has('KeyW')) iz -= 1;
+if (keys.has('KeyS')) iz += 1;
+const len = Math.hypot(ix, iz);
+if (len > 1) {
+ix /= len;
+iz /= len;
+}
+const speed = 4.6 * player.speedMul;
+const sin = Math.sin(player.yaw);
+const cos = Math.cos(player.yaw);
+const vx = (-sin * (-iz) + cos * ix) * speed;
+const vz = (-cos * (-iz) - sin * ix) * speed;
+const nx = Math.max(-HALF + 0.5, Math.min(HALF + 0.5, player.x + vx * dt));
+if (!collides(nx, player.y + 0.02, player.z)) player.x = nx;
+const nz = Math.max(-HALF + 0.5, Math.min(HALF + 0.5, player.z + vz * dt));
+if (!collides(player.x, player.y + 0.02, nz)) player.z = nz;
+if (player.fly) {
+const up = (jumpHeld || keys.has('Space') ? 1 : 0) - (keys.has('ShiftLeft') ? 1 : 0);
+player.y = Math.max(1, Math.min(MAX_H + 5, player.y + up * speed * dt));
+} else {
+player.vy -= 21 * dt;
+const ny = player.y + player.vy * dt;
+if (!collides(player.x, ny, player.z)) {
+player.y = ny;
+player.onGround = false;
+} else {
+if (player.vy < 0) {
+player.y = Math.floor(player.y) + 0.001;
+player.onGround = true;
+}
+player.vy = 0;
+}
+}
+camera.position.set(player.x, player.y + EYE, player.z);
+camera.rotation.order = 'YXZ';
+camera.rotation.y = player.yaw;
+camera.rotation.x = player.pitch;
+const target = raycastBlock();
+if (target) {
+outline.visible = true;
+outline.position.set(target.hit.x + 0.5, target.hit.y + 0.5, target.hit.z + 0.5);
+} else {
+outline.visible = false;
+}
+hud.textContent = 'XYZ: ' + Math.floor(player.x) + ', ' + Math.floor(player.y) + ', ' + Math.floor(player.z);
+renderer.render(scene, camera);
+requestAnimationFrame(step);
+}
+requestAnimationFrame(step);
